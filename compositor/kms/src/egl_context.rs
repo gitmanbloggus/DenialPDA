@@ -8,6 +8,12 @@ use tracing::{info, warn};
 
 const PREFERRED_GLES_VERSION: (u8, u8) = (3, 2);
 const FALLBACK_GLES_VERSION: (u8, u8) = (3, 0);
+const LEGACY_GLES_VERSION: (u8, u8) = (2, 0);
+const GLES_CONTEXT_VERSIONS: [((u8, u8), &str); 3] = [
+    (PREFERRED_GLES_VERSION, "3.2"),
+    (FALLBACK_GLES_VERSION, "3.0"),
+    (LEGACY_GLES_VERSION, "2.0"),
+];
 const EGL_CONTEXT_RELEASE_BEHAVIOR_KHR: egl_ffi::EGLint = 0x2097;
 const EGL_CONTEXT_RELEASE_BEHAVIOR_NONE_KHR: egl_ffi::EGLint = 0;
 
@@ -36,33 +42,29 @@ fn create_preferred_context(
     role: &'static str,
     mut create: impl FnMut(GlAttributes, PixelFormatRequirements) -> Result<EGLContext, EglError>,
 ) -> Result<EGLContext, Box<dyn Error>> {
-    match create(
-        attributes(PREFERRED_GLES_VERSION),
-        pixel_format_requirements(),
-    ) {
-        Ok(context) => {
-            info!(role, version = "3.2", "created hardware GLES context");
-            return Ok(context);
-        }
-        Err(error) => {
-            warn!(
-                role,
-                %error,
-                "could not create GLES 3.2 context; falling back to GLES 3.0"
-            );
+    let mut last_error = None;
+    for (version, label) in GLES_CONTEXT_VERSIONS {
+        match create(attributes(version), pixel_format_requirements()) {
+            Ok(context) => {
+                info!(role, version = label, "created hardware GLES context");
+                return Ok(context);
+            }
+            Err(error) => {
+                warn!(
+                    role,
+                    version = label,
+                    %error,
+                    "could not create GLES context; trying the next version"
+                );
+                last_error = Some((label, error));
+            }
         }
     }
-
-    create(
-        attributes(FALLBACK_GLES_VERSION),
-        pixel_format_requirements(),
+    let (label, error) = last_error.expect("at least one GLES context version is requested");
+    Err(format!(
+        "could not create {role} GLES 3.2, 3.0 or 2.0 context (last tried {label}): {error}"
     )
-    .inspect(|_context| {
-        info!(role, version = "3.0", "created hardware GLES context");
-    })
-    .map_err(|error| {
-        format!("could not create {role} GLES 3.2 or GLES 3.0 context: {error}").into()
-    })
+    .into())
 }
 
 pub fn create_render_context(display: &EGLDisplay) -> Result<EGLContext, Box<dyn Error>> {
@@ -283,43 +285,34 @@ unsafe fn create_shared_context_raw(
         );
     }
 
-    match unsafe {
-        create_shared_version_raw(display, config, share_context, PREFERRED_GLES_VERSION)
-    } {
-        Ok(context) => {
-            info!(
-                role,
-                version = "3.2",
-                no_implicit_flush,
-                "created hardware shared GLES context"
-            );
-            Ok(context)
-        }
-        Err(error) => {
-            warn!(
-                role,
-                %error,
-                "could not create shared GLES 3.2 context; falling back to GLES 3.0"
-            );
-            unsafe {
-                create_shared_version_raw(display, config, share_context, FALLBACK_GLES_VERSION)
-            }
-            .inspect(|_context| {
+    let mut last_error = None;
+    for (version, label) in GLES_CONTEXT_VERSIONS {
+        match unsafe { create_shared_version_raw(display, config, share_context, version) } {
+            Ok(context) => {
                 info!(
                     role,
-                    version = "3.0",
+                    version = label,
                     no_implicit_flush,
                     "created hardware shared GLES context"
                 );
-            })
-            .map_err(|fallback| {
-                format!(
-                    "could not create {role} shared GLES 3.2 ({error}) or GLES 3.0 ({fallback})"
-                )
-                .into()
-            })
+                return Ok(context);
+            }
+            Err(error) => {
+                warn!(
+                    role,
+                    version = label,
+                    %error,
+                    "could not create shared GLES context; trying the next version"
+                );
+                last_error = Some((label, error));
+            }
         }
     }
+    let (label, error) = last_error.expect("at least one GLES context version is requested");
+    Err(format!(
+        "could not create {role} shared GLES 3.2, 3.0 or 2.0 context (last tried {label}): {error}"
+    )
+    .into())
 }
 
 pub fn create_shared_context(

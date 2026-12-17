@@ -3,7 +3,7 @@
 # Canonical architecture mapping shared by Denial's build tools. The build
 # machine's architecture comes from uname(1). The target is the build machine
 # unless DENIAL_TARGET_ARCH names another one: then the build is a cross build.
-# The only cross build is x86_64 to aarch64.
+# Cross builds run from x86_64 to aarch64 or armv7 (32-bit ARM hard-float).
 
 denial_arch_normalize() {
   case "${1:-}" in
@@ -13,8 +13,11 @@ denial_arch_normalize() {
     aarch64 | arm64)
       printf '%s\n' aarch64
       ;;
+    armv7 | armv7l | armv7a | armhf | arm32 | arm)
+      printf '%s\n' armv7
+      ;;
     *)
-      printf 'unsupported build architecture: %s (expected x86_64 or aarch64)\n' \
+      printf 'unsupported build architecture: %s (expected x86_64, aarch64 or armv7)\n' \
         "${1:-<empty>}" >&2
       return 1
       ;;
@@ -25,6 +28,7 @@ denial_flutter_arch() {
   case "$1" in
     x86_64) printf '%s\n' x64 ;;
     aarch64) printf '%s\n' arm64 ;;
+    armv7) printf '%s\n' arm ;;
   esac
 }
 
@@ -44,13 +48,16 @@ denial_arch_configure() {
   DENIAL_CROSS=0
   DENIAL_RUST_TARGET=''
   if [[ "$DENIAL_ARCH" != "$DENIAL_HOST_ARCH" ]]; then
-    [[ "$DENIAL_HOST_ARCH" == x86_64 && "$DENIAL_ARCH" == aarch64 ]] || {
-      printf 'unsupported cross build: %s to %s (only x86_64 to aarch64)\n' \
+    [[ "$DENIAL_HOST_ARCH" == x86_64 && ( "$DENIAL_ARCH" == aarch64 || "$DENIAL_ARCH" == armv7 ) ]] || {
+      printf 'unsupported cross build: %s to %s (only x86_64 to aarch64 or armv7)\n' \
         "$DENIAL_HOST_ARCH" "$DENIAL_ARCH" >&2
       return 1
     }
     DENIAL_CROSS=1
-    DENIAL_RUST_TARGET=aarch64-unknown-linux-gnu
+    case "$DENIAL_ARCH" in
+      aarch64) DENIAL_RUST_TARGET=aarch64-unknown-linux-gnu ;;
+      armv7) DENIAL_RUST_TARGET=armv7-unknown-linux-gnueabihf ;;
+    esac
   fi
 
   DENIAL_FLUTTER_ARCH="$(denial_flutter_arch "$DENIAL_ARCH")"
@@ -129,34 +136,55 @@ denial_rust_profile_configure() {
 }
 
 # Points Cargo, cc and pkg-config at the cross compiler and the target root
-# in DENIAL_ARM64_SYSROOT. A native build changes nothing.
+# in DENIAL_ARM64_SYSROOT (aarch64) or DENIAL_ARM32_SYSROOT (armv7). A native
+# build changes nothing.
 denial_cross_configure_rust() {
   ((DENIAL_CROSS)) || return 0
-  local sysroot="${DENIAL_ARM64_SYSROOT:-}"
+  local sysroot sysroot_var tool_prefix target_env target_upper compiler
+  case "$DENIAL_ARCH" in
+    aarch64)
+      sysroot_var=DENIAL_ARM64_SYSROOT
+      tool_prefix=aarch64-linux-gnu-
+      target_env=aarch64_unknown_linux_gnu
+      target_upper=AARCH64_UNKNOWN_LINUX_GNU
+      ;;
+    armv7)
+      sysroot_var=DENIAL_ARM32_SYSROOT
+      tool_prefix=arm-linux-gnueabihf-
+      target_env=armv7_unknown_linux_gnueabihf
+      target_upper=ARMV7_UNKNOWN_LINUX_GNUEABIHF
+      ;;
+    *)
+      printf 'unsupported cross architecture: %s\n' "$DENIAL_ARCH" >&2
+      return 1
+      ;;
+  esac
+  sysroot="${!sysroot_var:-}"
 
   [[ -n "$sysroot" && -d "$sysroot/usr/lib/pkgconfig" ]] || {
-    printf 'DENIAL_ARM64_SYSROOT must name an Arch Linux ARM root: %s\n' \
-      "${sysroot:-<unset>}" >&2
+    printf '%s must name a target root: %s\n' \
+      "$sysroot_var" "${sysroot:-<unset>}" >&2
     return 1
   }
-  command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 || {
-    printf 'missing cross compiler: aarch64-linux-gnu-gcc\n' >&2
+  compiler="${tool_prefix}gcc"
+  command -v "$compiler" >/dev/null 2>&1 || {
+    printf 'missing cross compiler: %s\n' "$compiler" >&2
     return 1
   }
   export PKG_CONFIG_ALLOW_CROSS=1
   export PKG_CONFIG_SYSROOT_DIR="$sysroot"
   export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
-  export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
-  export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
-  export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
-  export CFLAGS_aarch64_unknown_linux_gnu="--sysroot=$sysroot"
-  export CXXFLAGS_aarch64_unknown_linux_gnu="--sysroot=$sysroot"
-  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  export "CC_${target_env}=${tool_prefix}gcc"
+  export "CXX_${target_env}=${tool_prefix}g++"
+  export "AR_${target_env}=${tool_prefix}ar"
+  export "CFLAGS_${target_env}=--sysroot=$sysroot"
+  export "CXXFLAGS_${target_env}=--sysroot=$sysroot"
+  export "CARGO_TARGET_${target_upper}_LINKER=${tool_prefix}gcc"
   # The root's own library directory goes first: the cross compiler's built-in
   # one holds linker scripts that name the build machine's /lib. The link
   # uses LLVM's lld, as native x86_64 Rust links by default: GNU ld links
   # deniald on one thread.
-  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=--sysroot=$sysroot -C link-arg=-L$sysroot/usr/lib -C link-arg=-Wl,-rpath-link,$sysroot/usr/lib"
+  export "CARGO_TARGET_${target_upper}_RUSTFLAGS=-C link-arg=-fuse-ld=lld -C link-arg=--sysroot=$sysroot -C link-arg=-L$sysroot/usr/lib -C link-arg=-Wl,-rpath-link,$sysroot/usr/lib"
 }
 
 # Prints the canonical architecture of an ELF file, from its e_machine field.
@@ -166,10 +194,11 @@ denial_elf_arch() {
 
   machine="$(od -An -j18 -N2 -tu2 -- "$1" 2>/dev/null | tr -d '[:space:]')"
   case "$machine" in
+    40) printf '%s\n' armv7 ;;
     62) printf '%s\n' x86_64 ;;
     183) printf '%s\n' aarch64 ;;
     *)
-      printf 'not an x86_64 or aarch64 ELF file: %s\n' "$1" >&2
+      printf 'not an armv7, x86_64 or aarch64 ELF file: %s\n' "$1" >&2
       return 1
       ;;
   esac

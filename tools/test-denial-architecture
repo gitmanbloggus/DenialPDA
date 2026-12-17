@@ -22,13 +22,23 @@ assert_mapping() {
   [[ "$DENIAL_FLUTTER_ARCH" == "$flutter" ]] || fail "$input Flutter mapping"
   [[ "$DENIAL_FLUTTER_PLATFORM" == "linux-$flutter" ]] \
     || fail "$input Flutter platform mapping"
-  if [[ "$flutter" == x64 ]]; then
-    [[ "$(denial_flutter_engine_target release)" == denial_host_release ]] \
-      || fail "$input release engine target mapping"
-  else
-    [[ "$(denial_flutter_engine_target release)" == denial_host_release_arm64 ]] \
-      || fail "$input release engine target mapping"
-  fi
+  case "$flutter" in
+    x64)
+      [[ "$(denial_flutter_engine_target release)" == denial_host_release ]] \
+        || fail "$input release engine target mapping"
+      ;;
+    arm64)
+      [[ "$(denial_flutter_engine_target release)" == denial_host_release_arm64 ]] \
+        || fail "$input release engine target mapping"
+      ;;
+    arm)
+      [[ "$(denial_flutter_engine_target release)" == denial_host_release_arm ]] \
+        || fail "$input release engine target mapping"
+      ;;
+    *)
+      fail "$input unexpected Flutter architecture $flutter"
+      ;;
+  esac
 }
 
 for alias in x86_64 amd64 x64; do
@@ -36,6 +46,9 @@ for alias in x86_64 amd64 x64; do
 done
 for alias in aarch64 arm64; do
   assert_mapping "$alias" aarch64 arm64
+done
+for alias in armv7 armv7l armv7a armhf arm32 arm; do
+  assert_mapping "$alias" armv7 arm
 done
 
 denial_arch_configure aarch64 x86_64
@@ -49,10 +62,29 @@ denial_arch_configure aarch64 x86_64
 [[ "$(denial_flutter_engine_target release)" == denial_linux_arm64_release \
   && "$(denial_flutter_host_engine_target release)" == denial_host_release ]] \
   || fail 'cross engine target mapping'
+
+denial_arch_configure armv7 x86_64
+[[ "$DENIAL_CROSS" == 1 && "$DENIAL_ARCH" == armv7 \
+  && "$DENIAL_HOST_ARCH" == x86_64 ]] || fail 'armv7 cross mapping'
+[[ "$DENIAL_RUST_TARGET" == armv7-unknown-linux-gnueabihf ]] \
+  || fail 'armv7 cross Rust target mapping'
+[[ "$DENIAL_FLUTTER_PLATFORM" == linux-arm \
+  && "$DENIAL_HOST_FLUTTER_PLATFORM" == linux-x64 ]] \
+  || fail 'armv7 cross Flutter platform mapping'
+[[ "$(denial_flutter_engine_target release)" == denial_linux_arm_release \
+  && "$(denial_flutter_host_engine_target release)" == denial_host_release ]] \
+  || fail 'armv7 cross engine target mapping'
+
 DENIAL_TARGET_ARCH=arm64 denial_arch_configure '' x86_64
 [[ "$DENIAL_CROSS" == 1 ]] || fail 'DENIAL_TARGET_ARCH did not select the target'
+DENIAL_TARGET_ARCH=armv7 denial_arch_configure '' x86_64
+[[ "$DENIAL_CROSS" == 1 && "$DENIAL_ARCH" == armv7 ]] \
+  || fail 'DENIAL_TARGET_ARCH=armv7 did not select the target'
 if denial_arch_configure x86_64 aarch64 2>/dev/null; then
   fail 'unsupported cross build was accepted'
+fi
+if denial_arch_configure armv7 aarch64 2>/dev/null; then
+  fail 'unsupported armv7 host cross build was accepted'
 fi
 
 if denial_arch_configure riscv64 2>/dev/null; then
