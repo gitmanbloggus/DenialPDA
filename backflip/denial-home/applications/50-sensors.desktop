@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Sensors
+Icon=sensors
+Exec=/bin/true
